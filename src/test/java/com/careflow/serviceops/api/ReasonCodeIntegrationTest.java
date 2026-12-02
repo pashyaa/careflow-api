@@ -9,6 +9,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.web.context.WebApplicationContext;
+import com.careflow.serviceops.support.AbstractPostgresIntegrationTest;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
@@ -16,8 +17,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppContextSetup;
 
 /** BUG-305: HTTP-level checks for required resolution / cancellation evidence. */
-@SpringBootTest
-class ReasonCodeIntegrationTest {
+
+class ReasonCodeIntegrationTest extends AbstractPostgresIntegrationTest  {
 
     private static final String SITE_ID = "10000000-0000-0000-0000-000000000001";
     private static final String TECH_1 = "30000000-0000-0000-0000-000000000001";

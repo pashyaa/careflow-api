@@ -13,6 +13,7 @@ import com.careflow.serviceops.security.JwtService;
 import com.careflow.serviceops.service.WorkOrderService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.careflow.serviceops.support.AbstractPostgresIntegrationTest;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,8 +49,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
-@SpringBootTest
-class WorkOrderControllerSecurityTest {
+
+class WorkOrderControllerSecurityTest extends AbstractPostgresIntegrationTest  {
 
     @Autowired
     private WebApplicationContext webApplicationContext;

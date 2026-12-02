@@ -20,11 +20,14 @@ class PostgresTestcontainersSetupTest extends AbstractPostgresIntegrationTest {
     }
 
     @Test
-    void flywayAppliedMigrationsV1ToV9() {
+    void flywayAppliedMigrationsV1ToV9InOrderAndAllowsLaterOnes() {
         List<String> versions = jdbc.queryForList(
                 "select version from flyway_schema_history where success and version is not null order by installed_rank",
                 String.class);
-        assertThat(versions).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9");
+        // V1-V9 must be the first nine migrations, in order. Anything after them (a valid V10, V11, ...) is fine.
+        assertThat(versions).startsWith("1", "2", "3", "4", "5", "6", "7", "8", "9");
+        assertThat(jdbc.queryForObject("select count(*) from flyway_schema_history where not success", Long.class))
+                .as("failed migrations").isZero();
     }
 
     @Test

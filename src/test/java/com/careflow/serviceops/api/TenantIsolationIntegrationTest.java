@@ -316,24 +316,67 @@ class TenantIsolationIntegrationTest extends TenantMatrixSupport {
         }
     }
 
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("planners")
+    void dashboardAtRiskAndBreachedCountsAreScopedToTheCallersTenant(Persona persona) throws Exception {
+        // Distinct, known, NONZERO fixtures per tenant. If either SLA query dropped its organization
+        // filter, the response would be the sum of both tenants and could not equal either expectation.
+        long meridianAtRisk = slaAtRiskInDb(ORG_MERIDIAN);
+        long meridianBreached = slaBreachedInDb(ORG_MERIDIAN);
+        long solsticeAtRisk = slaAtRiskInDb(ORG_SOLSTICE);
+        long solsticeBreached = slaBreachedInDb(ORG_SOLSTICE);
+
+        insertSlaFixtures(MERIDIAN, 3, 2, 2);   // +3 at risk, +4 breached
+        insertSlaFixtures(SOLSTICE, 1, 1, 1);   // +1 at risk, +2 breached
+        meridianAtRisk += 3;
+        meridianBreached += 4;
+        solsticeAtRisk += 1;
+        solsticeBreached += 2;
+
+        // The fixtures themselves must produce exactly the intended states (guards the fixtures).
+        assertThat(slaAtRiskInDb(ORG_MERIDIAN)).as("Meridian at-risk rows").isEqualTo(meridianAtRisk);
+        assertThat(slaBreachedInDb(ORG_MERIDIAN)).as("Meridian breached rows").isEqualTo(meridianBreached);
+        assertThat(slaAtRiskInDb(ORG_SOLSTICE)).as("Solstice at-risk rows").isEqualTo(solsticeAtRisk);
+        assertThat(slaBreachedInDb(ORG_SOLSTICE)).as("Solstice breached rows").isEqualTo(solsticeBreached);
+
+        JsonNode summary = json(send(persona, get("/api/v1/dashboard/summary")));
+        boolean meridian = persona.tenant() == MERIDIAN;
+        long expectedAtRisk = meridian ? meridianAtRisk : solsticeAtRisk;
+        long expectedBreached = meridian ? meridianBreached : solsticeBreached;
+
+        assertThat(summary.get("atRiskWorkOrders").asLong()).as("%s atRiskWorkOrders", persona)
+                .isPositive().isEqualTo(expectedAtRisk)
+                .isNotEqualTo(meridianAtRisk + solsticeAtRisk);
+        assertThat(summary.get("breachedWorkOrders").asLong()).as("%s breachedWorkOrders", persona)
+                .isPositive().isEqualTo(expectedBreached)
+                .isNotEqualTo(meridianBreached + solsticeBreached);
+    }
+
     @Test
-    void creatingWorkOrdersInOneTenantDoesNotMoveTheOtherTenantsDashboard() throws Exception {
+    void creatingWorkOrdersAndSlaFixturesInOneTenantDoesNotMoveTheOtherTenantsDashboard() throws Exception {
         JsonNode meridianBefore = json(send(Persona.M_PLANNER, get("/api/v1/dashboard/summary")));
         JsonNode solsticeBefore = json(send(Persona.S_PLANNER, get("/api/v1/dashboard/summary")));
 
         MvcResult created = send(Persona.S_PLANNER, jsonPost("/api/v1/work-orders",
                 createWorkOrderBody(SOLSTICE.site(), null, "CRITICAL")));
         assertThat(created.getResponse().getStatus()).isEqualTo(201);
+        // Deliberately move Solstice's SLA counters: +2 at risk, +3 breached (5 open rows, all IN_PROGRESS).
+        int fixtures = insertSlaFixtures(SOLSTICE, 2, 1, 2);
 
         JsonNode meridianAfter = json(send(Persona.M_PLANNER, get("/api/v1/dashboard/summary")));
         JsonNode solsticeAfter = json(send(Persona.S_PLANNER, get("/api/v1/dashboard/summary")));
 
         assertThat(solsticeAfter.get("openWorkOrders").asLong())
-                .isEqualTo(solsticeBefore.get("openWorkOrders").asLong() + 1);
+                .isEqualTo(solsticeBefore.get("openWorkOrders").asLong() + 1 + fixtures);
         assertThat(solsticeAfter.get("criticalOpenWorkOrders").asLong())
                 .isEqualTo(solsticeBefore.get("criticalOpenWorkOrders").asLong() + 1);
         assertThat(solsticeAfter.at("/statusBreakdown/NEW").asLong())
                 .isEqualTo(solsticeBefore.at("/statusBreakdown/NEW").asLong() + 1);
+        assertThat(solsticeAfter.get("atRiskWorkOrders").asLong())
+                .isEqualTo(solsticeBefore.get("atRiskWorkOrders").asLong() + 2);
+        assertThat(solsticeAfter.get("breachedWorkOrders").asLong())
+                .isEqualTo(solsticeBefore.get("breachedWorkOrders").asLong() + 3);
 
         for (String field : List.of("openWorkOrders", "overdueWorkOrders", "unassignedWorkOrders",
                 "criticalOpenWorkOrders", "atRiskWorkOrders", "breachedWorkOrders")) {
@@ -342,7 +385,6 @@ class TenantIsolationIntegrationTest extends TenantMatrixSupport {
         }
         assertThat(meridianAfter.get("statusBreakdown")).isEqualTo(meridianBefore.get("statusBreakdown"));
     }
-
     // ---- SLA paths -----------------------------------------------------------------------
 
     @ParameterizedTest(name = "{0}")
@@ -426,7 +468,62 @@ class TenantIsolationIntegrationTest extends TenantMatrixSupport {
     }
 
     // ---- helpers -------------------------------------------------------------------------
+    /** Independent oracle for the dashboard's at-risk count (same rules as the product, written as plain SQL). */
+    private long slaAtRiskInDb(String orgId) {
+        return count("select count(*) from work_orders where organization_id = ?::uuid and status in " + OPEN
+                + " and target_resolution_at >= now()"
+                + " and (first_response_at is not null or response_due_at is null or response_due_at >= now())"
+                + " and (resolution_at_risk_at <= now()"
+                + "      or (first_response_at is null and response_at_risk_at <= now()))", orgId);
+    }
 
+    /** Independent oracle for the dashboard's breached count. */
+    private long slaBreachedInDb(String orgId) {
+        return count("select count(*) from work_orders where organization_id = ?::uuid and status in " + OPEN
+                + " and (target_resolution_at < now()"
+                + "      or (first_response_at is null and response_due_at < now()))", orgId);
+    }
+
+    /**
+     * Inserts open work orders whose SLA state is known, plus one RESOLVED overdue decoy that must never
+     * be counted. Every timestamp is at least an hour away from "now", so the result cannot flip while
+     * the test runs. Returns the number of OPEN rows added.
+     */
+    private int insertSlaFixtures(Tenant tenant, int atRisk, int breachedByResolution, int breachedByResponse) {
+        String now = "CURRENT_TIMESTAMP";
+        // kind, code, count, status, target, firstResponseAt, responseDueAt, responseAtRiskAt, resolutionAtRiskAt
+        insertSlaFixture(tenant, 1, "AT-RISK", atRisk, "IN_PROGRESS",
+                now + " + INTERVAL '2 days'", now + " - INTERVAL '1 day'", now + " - INTERVAL '20 hours'",
+                now + " - INTERVAL '22 hours'", now + " - INTERVAL '1 hour'");
+        insertSlaFixture(tenant, 2, "BREACH-RESOLUTION", breachedByResolution, "IN_PROGRESS",
+                now + " - INTERVAL '1 hour'", now + " - INTERVAL '1 day'", "NULL", "NULL", "NULL");
+        insertSlaFixture(tenant, 3, "BREACH-RESPONSE", breachedByResponse, "IN_PROGRESS",
+                now + " + INTERVAL '2 days'", "NULL", now + " - INTERVAL '2 hours'",
+                now + " - INTERVAL '3 hours'", now + " + INTERVAL '1 day'");
+        insertSlaFixture(tenant, 4, "DECOY-CLOSED", 1, "RESOLVED",
+                now + " - INTERVAL '1 day'", now + " - INTERVAL '2 days'", now + " - INTERVAL '2 days'",
+                now + " - INTERVAL '2 days'", now + " - INTERVAL '2 days'");
+        return atRisk + breachedByResolution + breachedByResponse;
+    }
+
+    private void insertSlaFixture(Tenant tenant, int kind, String code, int howMany, String status,
+                                  String target, String firstResponseAt, String responseDueAt,
+                                  String responseAtRiskAt, String resolutionAtRiskAt) {
+        int tenantNo = tenant == MERIDIAN ? 1 : 2;
+        for (int i = 1; i <= howMany; i++) {
+            jdbc.update("insert into work_orders (id, organization_id, reference_number, title, description, "
+                            + "priority, status, site_id, target_resolution_at, created_at, updated_at, version, "
+                            + "first_response_at, response_due_at, response_at_risk_at, resolution_at_risk_at) "
+                            + "values (?::uuid, ?::uuid, ?, ?, ?, 'HIGH', ?, ?::uuid, " + target + ", "
+                            + "CURRENT_TIMESTAMP - INTERVAL '2 days', CURRENT_TIMESTAMP - INTERVAL '2 days', 0, "
+                            + firstResponseAt + ", " + responseDueAt + ", " + responseAtRiskAt + ", "
+                            + resolutionAtRiskAt + ")",
+                    String.format("fa%06d-0000-0000-0000-%012d", tenantNo, kind * 100L + i),
+                    tenant.orgId(),
+                    String.format("FX-%s-%s-%d", tenant.label().substring(0, 3).toUpperCase(), code, i),
+                    "SLA fixture " + code + " " + i, "Deterministic dashboard SLA fixture", status, tenant.site());
+        }
+    }
     private Map<String, Object> workOrderRow(String id) {
         return jdbc.queryForMap("select version, status, assigned_technician_id, updated_at "
                 + "from work_orders where id = ?::uuid", id);

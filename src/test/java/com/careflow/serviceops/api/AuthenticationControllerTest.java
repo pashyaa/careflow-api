@@ -13,6 +13,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
+import com.careflow.serviceops.support.AbstractPostgresIntegrationTest;
 
 import java.util.Optional;
 import java.util.Set;
@@ -24,8 +25,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest
-class AuthenticationControllerTest {
+class AuthenticationControllerTest extends AbstractPostgresIntegrationTest {
 
     private static final String KNOWN_HASH = "$2b$12$NELmcxdqqAZUr1GCGF8GLuTxNnayiN2GtWLUcfJXwSsG9TGtb6mHq";
 

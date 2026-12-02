@@ -9,6 +9,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.web.context.WebApplicationContext;
+import com.careflow.serviceops.support.AbstractPostgresIntegrationTest;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -19,8 +20,8 @@ import static org.springframework.security.test.web.servlet.setup.SecurityMockMv
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppContextSetup;
 
-@SpringBootTest
-class WorkOrderVersioningIntegrationTest {
+
+class WorkOrderVersioningIntegrationTest extends AbstractPostgresIntegrationTest  {
 
     private static final String SITE_ID = "10000000-0000-0000-0000-000000000001";
     private static final String TECH_1 = "30000000-0000-0000-0000-000000000001";
