@@ -1,0 +1,29 @@
+spring:
+  datasource:
+    url: ${DB_URL:}
+    username: ${DB_USERNAME:}
+    password: ${DB_PASSWORD:}
+
+  flyway:
+    enabled: true
+    # Clean baseline + shared schema only. No fixtures, no legacy demo chain.
+    locations: classpath:db/baseline,classpath:db/schema
+    baseline-on-migrate: false
+    validate-on-migrate: true
+    clean-disabled: true
+    fail-on-missing-locations: true
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+
+server:
+  port: ${SERVER_PORT:8080}
+
+careflow:
+  cors:
+    allowed-origin: ${CORS_ALLOWED_ORIGIN:}
+
+jwt:
+  secret: ${CAREFLOW_JWT_SECRET:}
+  expiration: ${CAREFLOW_JWT_EXPIRATION_MS:900000}

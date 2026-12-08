@@ -1,11 +1,10 @@
-debug: true
 spring:
   application:
     name: careflow-api
-  datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/careflow}
-    username: ${DB_USERNAME:careflow}
-    password: ${DB_PASSWORD:careflow}
+
+  profiles:
+    default: dev
+
   jpa:
     open-in-view: false
     hibernate:
@@ -14,8 +13,15 @@ spring:
       hibernate:
         jdbc:
           time_zone: UTC
+
   flyway:
     enabled: true
+    # Safe default: clean schema, no fixtures. Only dev/test profiles opt in to fixtures.
+    locations: classpath:db/baseline,classpath:db/schema
+    baseline-on-migrate: false
+    validate-on-migrate: true
+    out-of-order: false
+    fail-on-missing-locations: true
 
 server:
   port: ${SERVER_PORT:8080}
@@ -30,11 +36,3 @@ management:
     health:
       probes:
         enabled: true
-
-careflow:
-  cors:
-    allowed-origin: ${CORS_ALLOWED_ORIGIN:http://localhost:5173}
-
-jwt:
-  secret: ${CAREFLOW_JWT_SECRET:dev-only-secret-please-override-me-32chars-min}
-  expiration: ${CAREFLOW_JWT_EXPIRATION_MS:900000}   # 15 minutes

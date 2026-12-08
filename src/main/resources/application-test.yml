@@ -1,0 +1,12 @@
+spring:
+  flyway:
+    enabled: true
+    locations: classpath:db/migration,classpath:db/schema,classpath:db/fixtures
+
+careflow:
+  cors:
+    allowed-origin: http://localhost:5173
+
+jwt:
+  secret: test-only-secret-0123456789-abcdefghijklmnop
+  expiration: 900000

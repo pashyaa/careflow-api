@@ -1,0 +1,21 @@
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/careflow}
+    username: ${DB_USERNAME:careflow}
+    password: ${DB_PASSWORD:careflow}
+
+  flyway:
+    enabled: true
+    # Legacy chain V1-V9 (includes demo data, frozen) + shared schema V10+ + dev/test fixtures.
+    locations: classpath:db/migration,classpath:db/schema,classpath:db/fixtures
+
+server:
+  port: ${SERVER_PORT:8080}
+
+careflow:
+  cors:
+    allowed-origin: ${CORS_ALLOWED_ORIGIN:http://localhost:5173}
+
+jwt:
+  secret: ${CAREFLOW_JWT_SECRET:dev-only-secret-please-override-me-32chars-min}
+  expiration: ${CAREFLOW_JWT_EXPIRATION_MS:900000}
