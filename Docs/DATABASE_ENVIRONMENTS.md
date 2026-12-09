@@ -18,10 +18,20 @@ Normally nothing is required: V1-V9, their versions and checksums are unchanged.
 `SPRING_PROFILES_ACTIVE=dev`; Flyway validates and starts.
 
 ### If startup fails with "Migration checksum mismatch" / "Validate failed"
+**Keep the Compose volume while you diagnose.** A checksum mismatch does not damage data: only the recorded
+checksum disagrees with the file. Until the cause is understood and Step 0 (backup) is done, do not run
+`docker compose down -v`, `flyway clean`, delete rows from `flyway_schema_history`, or set
+`validate-on-migrate: false`.
 
-**Never** run `docker compose down -v`, `flyway clean`, delete rows from `flyway_schema_history`, or set
-`validate-on-migrate: false`. Your data is intact. Only the recorded checksum disagrees with the file.
-
+Removing the volume (`docker compose down -v`) is acceptable only when:
+1. the database is **explicitly disposable** (nobody needs its data, for example a scratch database used for
+   testing), or
+2. it is a **deliberate reset after a verified backup**. Verify the backup first:
+   ```powershell
+   docker exec careflow-postgres pg_restore --list /tmp/careflow-before-fix.dump | Select-Object -First 5
+   ```
+   It must list tables without errors, and the `.dump` file must also be copied out of the container
+   (Step 0). Only then run `docker compose down -v; docker compose up -d`.
 **Step 0 - back up first (always)**
 ```powershell
 docker exec careflow-postgres pg_dump -U careflow -d careflow -Fc -f /tmp/careflow-before-fix.dump
