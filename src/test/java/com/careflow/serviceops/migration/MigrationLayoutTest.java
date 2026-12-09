@@ -67,6 +67,15 @@ class MigrationLayoutTest {
     }
 
     @Test
+    void noProfileIsActivatedByDefault() {
+        YamlPropertiesFactoryBean yaml = new YamlPropertiesFactoryBean();
+        yaml.setResources(new ClassPathResource("application.yml"));
+        assertThat(yaml.getObject().getProperty("spring.profiles.default"))
+                .as("demo fixtures must only load when dev/test is selected explicitly").isNull();
+        assertThat(yaml.getObject().getProperty("spring.profiles.active")).isNull();
+    }
+
+    @Test
     void nonLocalPathsNeverInsertDemoRecords() throws IOException {
         for (String dir : List.of("db/baseline", "db/schema")) {
             for (Resource r : sql(dir)) {

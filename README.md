@@ -30,21 +30,21 @@ REST API for CareFlow Service Operations, a field-service work-order and SLA tra
    docker compose up -d
    ```
 
-5. Run `CareFlowApplication` from IntelliJ, or use the Maven command below.
-
-The default database is `careflow` on `localhost:5432`; Flyway creates and seeds it at startup.
+5. Run `CareFlowApplication` with the **`dev` profile selected explicitly**:
+   IntelliJ: Run > Edit Configurations > *Active profiles* = `dev`. The application refuses to start
+   if no profile is selected, so demo data is never loaded by accident.
 
 ## Commands
 
 ```powershell
-# Run all unit tests
-mvn test
+# Unit tests only (no Docker)
+mvn test "-DexcludedGroups=integration"
 
-# Compile and package
+# Everything (Docker required)
 mvn clean verify
 
-# Start the API
-mvn spring-boot:run
+# Start the API locally (dev profile = demo data)
+mvn spring-boot:run "-Dspring-boot.run.profiles=dev"
 ```
 
 API base URL: `http://localhost:8080/api/v1`
