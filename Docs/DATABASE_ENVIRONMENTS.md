@@ -18,32 +18,30 @@ Normally nothing is required: V1-V9, their versions and checksums are unchanged.
 `SPRING_PROFILES_ACTIVE=dev`; Flyway validates and starts.
 
 ### If startup fails with "Migration checksum mismatch" / "Validate failed"
+
 **Keep the Compose volume while you diagnose.** A checksum mismatch does not damage data: only the recorded
-checksum disagrees with the file. Until the cause is understood and Step 0 (backup) is done, do not run
-`docker compose down -v`, `flyway clean`, delete rows from `flyway_schema_history`, or set
-`validate-on-migrate: false`.
+checksum disagrees with the migration file. Until the cause is understood and Step 0 (backup) is done, do not
+run `docker compose down -v`, `flyway clean`, delete or edit rows in `flyway_schema_history`, add migrations to
+"fix" the history, or set `validate-on-migrate: false`.
 
 Removing the volume (`docker compose down -v`) is acceptable only when:
-1. the database is **explicitly disposable** (nobody needs its data, for example a scratch database used for
-   testing), or
-2. it is a **deliberate reset after a verified backup**. Verify the backup first:
-   ```powershell
-   docker exec careflow-postgres pg_restore --list /tmp/careflow-before-fix.dump | Select-Object -First 5
-   ```
-   It must list tables without errors, and the `.dump` file must also be copied out of the container
-   (Step 0). Only then run `docker compose down -v; docker compose up -d`.
-**Step 0 - back up first (always)**
+1. the database is **explicitly disposable** (nobody needs its data), or
+2. it is a **deliberate reset after a verified backup** (Step 0).
+
+**Step 0 - back up and verify the backup**
 ```powershell
 docker exec careflow-postgres pg_dump -U careflow -d careflow -Fc -f /tmp/careflow-before-fix.dump
 docker cp careflow-postgres:/tmp/careflow-before-fix.dump .\careflow-before-fix.dump
+docker exec careflow-postgres pg_restore --list /tmp/careflow-before-fix.dump | Select-Object -First 5
 ```
+The last command must list entries without errors. Keep the `.dump` file until the problem is closed.
 
-**Step 1 - find which migration differs**
+**Step 1 - diagnose which migration differs**
 ```sql
 SELECT installed_rank, version, description, checksum, success
 FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank;
 ```
-Expected (Flyway checksums are line-ending independent, so CRLF/LF is never the cause):
+Expected checksums (Flyway checksums ignore line endings, so CRLF/LF is never the cause):
 
 | version | checksum |
 |---|---|
@@ -57,55 +55,39 @@ Expected (Flyway checksums are line-ending independent, so CRLF/LF is never the 
 | 8 | 1359785061 |
 | 9 | 2065037431 |
 
-**Option A - restore the migration file (preferred; touches no data).** The repo copy of a V1-V9 file
-was edited. Restore it from the shared branch and re-verify:
+Note every version whose checksum differs, and find the commit that last changed that file:
 ```powershell
-git checkout origin/main -- src/main/resources/db/migration
-mvn test "-Dtest=LegacyMigrationChecksumTest"
+git log --oneline -- src/main/resources/db/migration
 ```
-Restart the app. If the test passes and the app starts, you are done.
 
-**Option B - the database was built from an older/edited copy; the repo file is correct.** First prove the
-schema equals the repo's schema. Build a reference database from the repo, then diff the schemas:
+**Step 2 - restore the exact migration files that were originally applied, then validate**
+
+Use the **exact release commit** the database was built from (a tag or full SHA; do not use a branch name,
+which moves):
 ```powershell
-docker exec careflow-postgres psql -U careflow -d postgres -c "CREATE DATABASE careflow_reference"
-$env:SPRING_PROFILES_ACTIVE="dev"; $env:DB_URL="jdbc:postgresql://localhost:5432/careflow_reference"
-mvn spring-boot:run          # wait for startup, then stop it (Ctrl+C)
-Remove-Item Env:DB_URL
-docker exec careflow-postgres sh -c "pg_dump -U careflow -d careflow --schema-only --no-owner | grep -v -E '^(--|\\\\|$)' | sort > /tmp/a.s; pg_dump -U careflow -d careflow_reference --schema-only --no-owner | grep -v -E '^(--|\\\\|$)' | sort > /tmp/b.s; diff /tmp/a.s /tmp/b.s && echo SCHEMAS-MATCH"
+git checkout <RELEASE_COMMIT_SHA> -- src/main/resources/db/migration
+git diff --stat <RELEASE_COMMIT_SHA> -- src/main/resources/db/migration      # must print nothing
+mvn test "-Dtest=LegacyMigrationChecksumTest"                                 # must pass
 ```
-Only if it prints `SCHEMAS-MATCH`, align the recorded checksum (this is exactly what `flyway repair` does;
-no table data is modified). Run it in a transaction, one row per mismatching version (example: version 4):
-```sql
-BEGIN;
-UPDATE flyway_schema_history SET checksum = 1634831332 WHERE version = '4';
--- repeat for each mismatching version using the table above
-SELECT version, checksum FROM flyway_schema_history WHERE version = '4';
-COMMIT;
-```
-Restart the app. Drop the scratch DB afterwards: `DROP DATABASE careflow_reference;`
+Then start the app with the `dev` profile. Flyway validates the history against the restored files; it must
+start without a checksum error, and the Step 1 query must still show the expected checksums.
 
-**Option C - schemas differ.** Do not edit V1-V9. Add `src/main/resources/db/schema/V10__reconcile_<what>.sql`
-(idempotent: `ADD COLUMN IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, ...) that brings the database to the
-repo schema, restart (Flyway applies it), then align the checksum as in Option B. Because `db/schema` is shared,
-this migration must be safe on an already-correct database too (the parity test checks this).
+**Step 3 - if the files cannot be recovered, or validation still fails: STOP**
 
-**Option D - last resort: rebuild the schema, keep the data.** Use only if A-C cannot work.
-```powershell
-# 1. data-only dump WITHOUT Flyway's history table
-docker exec careflow-postgres pg_dump -U careflow -d careflow -Fc --data-only --exclude-table=flyway_schema_history -f /tmp/data.dump
-# 2. new database, built by Flyway from the repo (dev profile), then stop the app
-docker exec careflow-postgres psql -U careflow -d postgres -c "CREATE DATABASE careflow_new"
-$env:SPRING_PROFILES_ACTIVE="dev"; $env:DB_URL="jdbc:postgresql://localhost:5432/careflow_new"
-mvn spring-boot:run
-# 3. replace the freshly seeded rows with your data
-docker exec careflow-postgres psql -U careflow -d careflow_new -c "TRUNCATE organizations, roles, users, user_roles, service_sites, assets, technicians, sla_policies, sla_holidays, reason_codes, work_orders, work_order_status_history CASCADE"
-docker exec careflow-postgres pg_restore -U careflow -d careflow_new --data-only --disable-triggers --exit-on-error /tmp/data.dump
-# 4. compare row counts with the old database, then point DB_URL at careflow_new
-```
-Keep `careflow-before-fix.dump` until you have verified the result. For non-local databases the same options
-apply, but take the backup on the server, get a reviewer's approval before Option B's `UPDATE`, and never
-run Option D against a live database.
+Do not repair the database yourself. In particular, do not update `flyway_schema_history`, do not add a
+reconciling migration, and do not rebuild and re-import data. Instead:
+1. Keep the volume and the Step 0 backup.
+2. Share the Step 1 output and the `git log` result with the reviewer/owner.
+3. Agree a recovery plan, and **test it on a copy first**, never on the original:
+   ```powershell
+   docker exec careflow-postgres psql -U careflow -d postgres -c "CREATE DATABASE careflow_copy"
+   docker exec careflow-postgres pg_restore -U careflow -d careflow_copy --no-owner /tmp/careflow-before-fix.dump
+   ```
+   Point the app at `careflow_copy` (`DB_URL=jdbc:postgresql://localhost:5432/careflow_copy`), rehearse the
+   agreed plan there, and apply it to the real database only after sign-off.
+
+For non-local databases the same rules apply: back up on the server, restore files from the exact release
+commit, and never change migration history or data without an agreed, rehearsed plan.
 
 ### Non-local databases created from the legacy chain
 `db/baseline` cannot adopt a database whose history contains the legacy V1-V9 (Flyway refuses, by design).
