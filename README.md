@@ -30,21 +30,21 @@ REST API for CareFlow Service Operations, a field-service work-order and SLA tra
    docker compose up -d
    ```
 
-5. Run `CareFlowApplication` from IntelliJ, or use the Maven command below.
-
-The default database is `careflow` on `localhost:5432`; Flyway creates and seeds it at startup.
+5. Run `CareFlowApplication` with the **`dev` profile selected explicitly**:
+   IntelliJ: Run > Edit Configurations > *Active profiles* = `dev`. The application refuses to start
+   if no profile is selected, so demo data is never loaded by accident.
 
 ## Commands
 
 ```powershell
-# Run all unit tests
-mvn test
+# Unit tests only (no Docker)
+mvn test "-DexcludedGroups=integration"
 
-# Compile and package
+# Everything (Docker required)
 mvn clean verify
 
-# Start the API
-mvn spring-boot:run
+# Start the API locally (dev profile = demo data)
+mvn spring-boot:run "-Dspring-boot.run.profiles=dev"
 ```
 
 API base URL: `http://localhost:8080/api/v1`
@@ -63,13 +63,17 @@ Invoke-RestMethod http://localhost:8080/api/v1/reference/sites
 
 ## Environment variables
 
-| Variable | Default | Purpose |
+| Variable | dev default | non-local |
 |---|---|---|
-| `DB_URL` | `jdbc:postgresql://localhost:5432/careflow` | JDBC connection URL |
-| `DB_USERNAME` | `careflow` | Database user |
-| `DB_PASSWORD` | `careflow` | Database password |
-| `CORS_ALLOWED_ORIGIN` | `http://localhost:5173` | React development origin |
-| `SERVER_PORT` | `8080` | HTTP port |
+| `DB_URL` | `jdbc:postgresql://localhost:5432/careflow` | required |
+| `DB_USERNAME` | `careflow` | required |
+| `DB_PASSWORD` | `careflow` | required, must not be `careflow` |
+| `CORS_ALLOWED_ORIGIN` | `http://localhost:5173` | required, single http(s) origin |
+| `CAREFLOW_JWT_SECRET` | dev-only value | required, ≥32 bytes, not the dev value |
+| `CAREFLOW_JWT_EXPIRATION_MS` | `900000` | `900000` (allowed 60000–86400000) |
+| `SERVER_PORT` | `8080` | `8080` |
+
+See `Docs/DATABASE_ENVIRONMENTS.md` for profiles, migration locations and upgrade notes.
 
 ## Architecture
 

@@ -1,6 +1,7 @@
 package com.careflow.serviceops.support;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.springframework.test.context.ActiveProfiles;
 import org.junit.jupiter.api.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -18,6 +19,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * Run only unit tests:  mvn test -DexcludedGroups=integration
  */
 @Tag("integration")
+@ActiveProfiles("test")
 @SpringBootTest
 public abstract class AbstractPostgresIntegrationTest {
 
