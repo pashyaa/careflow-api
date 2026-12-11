@@ -2,7 +2,6 @@ package com.careflow.serviceops.service;
 
 import com.careflow.serviceops.api.dto.OptionResponse;
 import com.careflow.serviceops.domain.AssetStatus;
-import com.careflow.serviceops.exception.ResourceNotFoundException;
 import com.careflow.serviceops.repository.AssetRepository;
 import com.careflow.serviceops.repository.ServiceSiteRepository;
 import com.careflow.serviceops.repository.TechnicianRepository;
@@ -46,11 +45,9 @@ public class ReferenceDataService {
 
     public List<OptionResponse> assets(UUID siteId) {
         UUID organizationId = currentActorResolver.resolve().organizationId();
-        // CF-102: confirms the requested site is actually in this tenant before
-        // listing anything for it — a cross-tenant siteId returns 404, not an empty
-        // (and revealing) list, and never another tenant's assets.
-        siteRepository.findByIdAndOrganizationId(siteId, organizationId)
-                .orElseThrow(() -> new ResourceNotFoundException("Active service site not found: " + siteId));
+        // BUG-306: same active tenant-site contract as WorkOrderService.create — a missing,
+        // foreign-tenant or inactive site is an identical 404, never an (empty) list.
+        ActiveSiteLookup.require(siteRepository, siteId, organizationId);
         return assetRepository.findBySiteIdAndOrganizationIdAndStatusNotInOrderByNameAsc(
                         siteId, organizationId, List.of(AssetStatus.RETIRED)).stream()
                 .map(asset -> new OptionResponse(asset.getId(), asset.getAssetTag(), asset.getName(), asset.getCategory()))
