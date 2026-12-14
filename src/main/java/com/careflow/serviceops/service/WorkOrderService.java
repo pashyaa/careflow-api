@@ -72,9 +72,7 @@ public class WorkOrderService {
 
         // CF-102: findByIdAndOrganizationId means a siteId from another tenant is
         // indistinguishable from a siteId that doesn't exist at all — both 404.
-        ServiceSite site = siteRepository.findByIdAndOrganizationId(request.siteId(), organizationId)
-                .filter(ServiceSite::isActive)
-                .orElseThrow(() -> new ResourceNotFoundException("Active service site not found: " + request.siteId()));
+        ServiceSite site = ActiveSiteLookup.require(siteRepository, request.siteId(), organizationId);
 
         Asset asset = request.assetId() == null ? null : assetRepository.findByIdAndOrganizationId(request.assetId(), organizationId)
                 .orElseThrow(() -> new ResourceNotFoundException("Asset not found: " + request.assetId()));

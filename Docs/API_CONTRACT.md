@@ -85,9 +85,36 @@ Assignment automatically moves a `NEW` work order to `ASSIGNED`. Starting work r
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/reference/sites` | Active service-site options |
-| `GET` | `/reference/assets?siteId={id}` | Non-retired assets for one site |
+| `GET` | `/reference/assets?siteId={id}` | Non-retired assets for one **active** site in the caller's tenant |
 | `GET` | `/reference/technicians` | Active technician options |
 
+### Asset options: site eligibility (BUG-306)
+
+`GET /reference/assets?siteId={id}` applies the same active tenant-site lookup as
+`POST /work-orders` and `GET /sla-policies/preview`. The site must exist, belong to the
+caller's organization, and be active.
+
+| `siteId` is… | Status | Body |
+|---|---|---|
+| Active site in the caller's tenant | `200` | Array of options, excluding `RETIRED` assets, ordered by name |
+| Inactive site in the caller's tenant | `404` | Problem Details, `title: "Resource not found"` |
+| Site that does not exist | `404` | Identical to the inactive case |
+| Site belonging to another tenant (active or inactive) | `404` | Identical to the inactive case |
+
+All three failure cases return the same status, `title`, `type` and `detail` wording
+(`Active service site not found: {siteId}`), so a caller cannot tell whether a site is
+inactive, missing or owned by another tenant. An empty `200` list is only returned for an active
+site that has no non-retired assets.
+
+```json
+{
+  "type": "https://careflow.local/problems/resource-not-found",
+  "title": "Resource not found",
+  "status": 404,
+  "detail": "Active service site not found: 10000000-0000-0000-0000-000000000099",
+  "instance": "/api/v1/reference/assets"
+}
+```
 ## Operational endpoints
 
 | Method | Path | Purpose |

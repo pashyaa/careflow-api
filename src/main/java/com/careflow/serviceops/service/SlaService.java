@@ -89,9 +89,7 @@ public class SlaService {
     /** What-if for the create form: the same calculation, without saving anything. */
     public SlaPlan preview(UUID siteId, UUID assetId, Priority priority) {
         UUID organizationId = currentActorResolver.resolve().organizationId();
-        ServiceSite site = siteRepository.findByIdAndOrganizationId(siteId, organizationId)
-                .filter(ServiceSite::isActive)
-                .orElseThrow(() -> new ResourceNotFoundException("Active service site not found: " + siteId));
+        ServiceSite site = ActiveSiteLookup.require(siteRepository, siteId, organizationId);
         Asset asset = assetId == null ? null : assetRepository.findByIdAndOrganizationId(assetId, organizationId)
                 .orElseThrow(() -> new ResourceNotFoundException("Asset not found: " + assetId));
         if (asset != null && !asset.getSite().getId().equals(site.getId())) {
