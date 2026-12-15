@@ -65,14 +65,14 @@ All timestamps are ISO-8601 offsets. JSON request bodies use `Content-Type: appl
 
 | Current | Allowed next status |
 |---|---|
-| `NEW` | `ASSIGNED`, `CANCELLED` |
+| `CANCELLED` | `ASSIGNED`, `CANCELLED` |
 | `ASSIGNED` | `IN_PROGRESS`, `ON_HOLD`, `CANCELLED` |
 | `IN_PROGRESS` | `ON_HOLD`, `RESOLVED` |
 | `ON_HOLD` | `IN_PROGRESS`, `CANCELLED` |
 | `RESOLVED` | None in starter |
 | `CANCELLED` | None in starter |
 
-Assignment automatically moves a `NEW` work order to `ASSIGNED`. Starting work requires an assigned technician.
+ASSIGNED can only be reached through PATCH /work-orders/{id}/assignment; a status request for ASSIGNED returns 409. Assignment is rejected (409) for RESOLVED and CANCELLED work orders. Reassignment is allowed while a work order is ASSIGNED, IN_PROGRESS or ON_HOLD. Starting work requires an assigned technician.
 
 ## Dashboard
 

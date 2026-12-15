@@ -127,14 +127,17 @@ public class WorkOrderService {
         WorkOrder workOrder = load(id, actor.organizationId());
         verifyVersion(workOrder, expectedVersion);
 
+        // Reject terminal orders BEFORE touching the entity or looking anything else up.
+        WorkOrderStatus originalStatus = workOrder.getStatus();
+        transitionPolicy.verifyAssignable(originalStatus);
+
         Technician technician = technicianRepository.findByIdAndOrganizationId(request.technicianId(), actor.organizationId())
                 .filter(Technician::isActive)
                 .orElseThrow(() -> new ResourceNotFoundException("Active technician not found: " + request.technicianId()));
 
-        WorkOrderStatus originalStatus = workOrder.getStatus();
+        // Technician, status and history change together inside this one transaction.
         workOrder.assignTo(technician);
         if (originalStatus == WorkOrderStatus.NEW) {
-            transitionPolicy.verify(originalStatus, WorkOrderStatus.ASSIGNED);
             workOrder.changeStatus(WorkOrderStatus.ASSIGNED);
             historyRepository.save(new WorkOrderStatusHistory(
                     workOrder, originalStatus, WorkOrderStatus.ASSIGNED,
