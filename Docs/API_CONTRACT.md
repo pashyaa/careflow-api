@@ -65,7 +65,7 @@ All timestamps are ISO-8601 offsets. JSON request bodies use `Content-Type: appl
 
 | Current | Allowed next status |
 |---|---|
-| `CANCELLED` | `ASSIGNED`, `CANCELLED` |
+| `NEW` | `CANCELLED` |
 | `ASSIGNED` | `IN_PROGRESS`, `ON_HOLD`, `CANCELLED` |
 | `IN_PROGRESS` | `ON_HOLD`, `RESOLVED` |
 | `ON_HOLD` | `IN_PROGRESS`, `CANCELLED` |
