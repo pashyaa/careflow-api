@@ -1,6 +1,7 @@
 package com.careflow.serviceops.service;
 
 import com.careflow.serviceops.api.dto.AssignTechnicianRequest;
+import com.careflow.serviceops.exception.BusinessRuleException;
 import com.careflow.serviceops.api.dto.CreateWorkOrderRequest;
 import com.careflow.serviceops.api.dto.StatusTransitionRequest;
 import com.careflow.serviceops.domain.*;
@@ -246,10 +247,13 @@ class WorkOrderServiceTest {
 
     @Test
     void reasonCodeIsRejectedOnNonTerminalTransitions() {
-        UUID id = stubActorAndWorkOrder(newWorkOrderInStatusNew());
-        // NEW -> ASSIGNED passes the state machine; the stray reason code must still be refused.
+        WorkOrder assigned = newWorkOrderInStatusNew();
+        assigned.assignTo(mock(Technician.class));
+        assigned.changeStatus(WorkOrderStatus.ASSIGNED);
+        UUID id = stubActorAndWorkOrder(assigned);
+
         assertThatThrownBy(() -> service.transition(id,
-                new StatusTransitionRequest(WorkOrderStatus.ASSIGNED, null, "FIXED"), 0))
+                new StatusTransitionRequest(WorkOrderStatus.IN_PROGRESS, null, "FIXED"), 0))
                 .isInstanceOf(FieldValidationException.class);
     }
     // ---- BUG-305: resolution path + note length ------------------------------------------
@@ -313,5 +317,98 @@ class WorkOrderServiceTest {
         assertThat(captor.getValue().getReasonCode()).isEqualTo("FIXED");
         assertThat(captor.getValue().getReasonLabel()).isEqualTo("Fault repaired");
         assertThat(captor.getValue().getNote()).isEqualTo("Replaced the pressure sensor and re-tested.");
+    }
+    // ---- CFP-01: assignment is the only path into ASSIGNED ----------------------------------
+
+    @Test
+    void directStatusRequestForAssignedIsRejectedAndChangesNothing() {
+        WorkOrder workOrder = newWorkOrderInStatusNew();
+        UUID id = stubActorAndWorkOrder(workOrder);
+
+        assertThatThrownBy(() -> service.transition(id,
+                new StatusTransitionRequest(WorkOrderStatus.ASSIGNED, null, null), 0))
+                .isInstanceOf(BusinessRuleException.class);
+
+        assertThat(workOrder.getStatus()).isEqualTo(WorkOrderStatus.NEW);
+        assertThat(workOrder.getAssignedTechnician()).isNull();
+        assertThat(workOrder.getVersion()).isZero();
+        verify(historyRepository, never()).save(any());
+        verify(workOrderRepository, never()).flush();
+    }
+
+    @Test
+    void assigningResolvedWorkOrderIsRejectedAndChangesNothing() {
+        WorkOrder workOrder = newWorkOrderInProgress();
+        workOrder.changeStatus(WorkOrderStatus.RESOLVED);
+        assertTerminalAssignmentRejected(workOrder);
+    }
+
+    @Test
+    void assigningCancelledWorkOrderIsRejectedAndChangesNothing() {
+        WorkOrder workOrder = newWorkOrderInStatusNew();
+        workOrder.changeStatus(WorkOrderStatus.CANCELLED);
+        assertTerminalAssignmentRejected(workOrder);
+    }
+
+    private void assertTerminalAssignmentRejected(WorkOrder workOrder) {
+        UUID id = stubActorAndWorkOrder(workOrder);
+        WorkOrderStatus statusBefore = workOrder.getStatus();
+        Technician technicianBefore = workOrder.getAssignedTechnician();
+        long versionBefore = workOrder.getVersion();
+
+        assertThatThrownBy(() -> service.assign(id, new AssignTechnicianRequest(UUID.randomUUID()), versionBefore))
+                .isInstanceOf(BusinessRuleException.class)
+                .hasMessageContaining("Cannot assign");
+
+        assertThat(workOrder.getStatus()).isEqualTo(statusBefore);
+        assertThat(workOrder.getAssignedTechnician()).isSameAs(technicianBefore);
+        assertThat(workOrder.getVersion()).isEqualTo(versionBefore);
+        verify(historyRepository, never()).save(any());
+        verify(workOrderRepository, never()).flush();
+    }
+
+    @Test
+    void reassigningAnActiveWorkOrderKeepsStatusAndWritesNoNewHistory() {
+        WorkOrder workOrder = newWorkOrderInProgress();
+        UUID id = stubActorAndWorkOrder(workOrder);
+        UUID technicianId = UUID.randomUUID();
+        Technician replacement = mock(Technician.class);
+        when(replacement.isActive()).thenReturn(true);
+        when(technicianRepository.findByIdAndOrganizationId(technicianId, organizationId))
+                .thenReturn(Optional.of(replacement));
+
+        service.assign(id, new AssignTechnicianRequest(technicianId), 0L);
+
+        assertThat(workOrder.getStatus()).isEqualTo(WorkOrderStatus.IN_PROGRESS);
+        assertThat(workOrder.getAssignedTechnician()).isSameAs(replacement);
+        verify(historyRepository, never()).save(any());
+    }
+
+    @Test
+    void firstAssignmentWritesExactlyOneNewToAssignedHistoryEventBeforeFlush() {
+        WorkOrder workOrder = newWorkOrderInStatusNew();
+        UUID id = stubActorAndWorkOrder(workOrder);
+        UUID technicianId = UUID.randomUUID();
+        Technician technician = mock(Technician.class);
+        when(technician.isActive()).thenReturn(true);
+        when(technician.getFullName()).thenReturn("Ananya Rao");
+        when(technicianRepository.findByIdAndOrganizationId(technicianId, organizationId))
+                .thenReturn(Optional.of(technician));
+
+        service.assign(id, new AssignTechnicianRequest(technicianId), 0L);
+
+        ArgumentCaptor<WorkOrderStatusHistory> captor = ArgumentCaptor.forClass(WorkOrderStatusHistory.class);
+        var inOrder = inOrder(historyRepository, workOrderRepository);
+        inOrder.verify(historyRepository).save(captor.capture());
+        inOrder.verify(workOrderRepository).flush();
+        assertThat(captor.getAllValues()).hasSize(1);
+        assertThat(captor.getValue().getFromStatus()).isEqualTo(WorkOrderStatus.NEW);
+        assertThat(captor.getValue().getToStatus()).isEqualTo(WorkOrderStatus.ASSIGNED);
+    }
+
+    @Test
+    void assignIsTransactional() throws Exception {
+        var method = WorkOrderService.class.getMethod("assign", UUID.class, AssignTechnicianRequest.class, long.class);
+        assertThat(method.isAnnotationPresent(org.springframework.transaction.annotation.Transactional.class)).isTrue();
     }
 }
