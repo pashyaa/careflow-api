@@ -5,11 +5,13 @@ import com.careflow.serviceops.security.CurrentActorResolver;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import java.util.Arrays;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
@@ -81,7 +83,20 @@ public class ApiExceptionHandler {
             detail = "Invalid value '" + exception.getValue() +
                     "' for parameter '" + exception.getName() + "'";
         }
-        return problem(HttpStatus.BAD_REQUEST, "Invalid request", detail, "invalid-request");
+
+        Class<?> required = exception.getRequiredType();
+        String hint;
+        if (required != null && required.isEnum()) {
+            hint = "Must be one of " + Arrays.toString(required.getEnumConstants()) + ".";
+        } else if (UUID.class.equals(required)) {
+            hint = "Must be a valid UUID.";
+        } else {
+            hint = "Invalid value.";
+        }
+
+        ProblemDetail problem = problem(HttpStatus.BAD_REQUEST, "Invalid request", detail, "invalid-request");
+        problem.setProperty("errors", Map.of(exception.getName(), hint));
+        return problem;
     }
 
     // ---- BUG-304: optimistic locking ------------------------------------------
@@ -109,6 +124,13 @@ public class ApiExceptionHandler {
     ProblemDetail handlePreconditionRequired(PreconditionRequiredException exception) {
         return problem(HttpStatus.PRECONDITION_REQUIRED, "Precondition required",
                 exception.getMessage(), "precondition-required");
+    }
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    ProblemDetail handleMissingParameter(MissingServletRequestParameterException exception) {
+        ProblemDetail problem = problem(HttpStatus.BAD_REQUEST, "Invalid request",
+                "Required parameter '" + exception.getParameterName() + "' is missing.", "invalid-request");
+        problem.setProperty("errors", Map.of(exception.getParameterName(), "This parameter is required."));
+        return problem;
     }
 
     private ResponseEntity<ProblemDetail> versionConflict(String detail, Long currentVersion) {

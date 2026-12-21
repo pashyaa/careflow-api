@@ -1,9 +1,28 @@
-# CareFlow REST API Contract
-
 Base URL: `http://localhost:8080/api/v1`
 
-All timestamps are ISO-8601 offsets. JSON request bodies use `Content-Type: application/json`. Validation and business-rule failures return Spring Problem Details with `title`, `status`, `detail`, `type`, and optional `errors`.
+## Conventions
 
+- **Authentication.** Every endpoint except `POST /auth/login`, `GET /actuator/health` and Swagger UI needs `Authorization: Bearer <token>`.
+- **Tenant and actor come from the token.** Never send an organization id or a `changedBy` value. Unknown JSON properties are ignored, not rejected, so a stray `changedBy` or `targetResolutionAt` has no effect.
+- **Timestamps** are ISO-8601 with an offset. Request bodies use `Content-Type: application/json`.
+- **Errors** use Problem Details (`application/problem+json`) with `type`, `title`, `status`, `detail`. Field-level problems add `errors` (field name to message). Version conflicts add `code` and `currentVersion`. See [Error behaviour](#error-behaviour).
+- **Concurrency.** Work-order reads return an `ETag`. `PATCH` calls must echo it in `If-Match`. See [Versioning](#versioning-and-concurrency).
+
+## Authentication
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/auth/login` | Exchange email and password for a JWT (public endpoint) |
+
+```json
+{ "email": "planner.pat@careflow.local", "password": "Planner#2026" }
+```
+
+```json
+{ "token": "eyJhbGciOi...", "email": "planner.pat@careflow.local", "roles": ["ROLE_PLANNER"] }
+```
+
+The token lifetime is `jwt.expiration` (15 minutes by default). There is no refresh endpoint and no `/auth/me`, so keep `roles` from the login response. Wrong credentials, a missing token, an invalid token and an expired token all return `401`.
 ## Work orders
 
 | Method | Path | Purpose |
@@ -31,35 +50,89 @@ All timestamps are ISO-8601 offsets. JSON request bodies use `Content-Type: appl
 
 ### Create request
 
+`POST /work-orders` (roles: ADMIN, PLANNER). The deadline is **not** an input. The server picks the most specific active SLA policy for the site, asset category and priority, and snapshots the deadlines onto the work order.
+
 ```json
 {
   "title": "Chiller pressure alarm during peak load",
   "description": "Pressure telemetry crossed the high threshold three times after 14:00.",
   "priority": "HIGH",
   "siteId": "10000000-0000-0000-0000-000000000001",
-  "assetId": "20000000-0000-0000-0000-000000000001",
-  "targetResolutionAt": "2026-08-25T18:00:00+05:30"
+  "assetId": "20000000-0000-0000-0000-000000000001"
 }
 ```
+
+`assetId` is optional. `title` is max 180 characters and `description` max 4000. Response: `201` with a `Location` header and a work-order body (see [SLA examples](#sla-examples)).
 
 ### Assignment request
 
+`PATCH /work-orders/{id}/assignment` (ADMIN, PLANNER). Header `If-Match: "0"` is required.
+
 ```json
-{
-  "technicianId": "30000000-0000-0000-0000-000000000001",
-  "changedBy": "Operations Planner"
-}
+{ "technicianId": "30000000-0000-0000-0000-000000000001" }
 ```
+
+A `NEW` order moves to `ASSIGNED` and gets a history row. Reassigning an order that is already assigned changes the technician and bumps the version, but writes no history row.
 
 ### Status request
 
+`PATCH /work-orders/{id}/status` (ADMIN, PLANNER, TECHNICIAN). Header `If-Match: "1"` is required.
+
+```json
+{ "status": "IN_PROGRESS", "note": "On site; baseline readings captured." }
+```
+
+Resolving or cancelling needs evidence:
+
 ```json
 {
-  "status": "IN_PROGRESS",
-  "note": "On site; baseline readings captured.",
-  "changedBy": "Ananya Rao"
+  "status": "RESOLVED",
+  "reasonCode": "PART_REPLACED",
+  "note": "Replaced the high-pressure switch and re-tested under load."
 }
 ```
+
+### Evidence fields (reason codes)
+
+| Target status | `reasonCode` | `note` |
+|---|---|---|
+| `RESOLVED` | Required, active `RESOLUTION` code | Required, at least 10 characters |
+| `CANCELLED` | Required, active `CANCELLATION` code | Required, at least 10 characters |
+| Any other | Must be omitted (otherwise `400`, `errors.reasonCode`) | Optional, max 500 |
+
+Codes are case-insensitive and stored in canonical upper case. List them with `GET /reference/reason-codes?status=RESOLVED` or `CANCELLED`. Each option is `{ id, code, label, secondaryText }`. Seeded codes:
+
+- Resolution: `FIXED`, `PART_REPLACED`, `ADJUSTED`, `NO_FAULT_FOUND`, `CUSTOMER_RESOLVED`.
+- Cancellation: `DUPLICATE`, `RAISED_IN_ERROR`, `CUSTOMER_CANCELLED`, `NO_LONGER_REQUIRED`, `OUT_OF_SCOPE`.
+
+### History and server audit identity
+
+`GET /work-orders/{id}/history` returns rows oldest first:
+
+```json
+[
+  {
+    "id": "…", "fromStatus": "ASSIGNED", "toStatus": "RESOLVED",
+    "note": "Replaced the high-pressure switch and re-tested under load.",
+    "reasonCode": "PART_REPLACED", "reasonLabel": "Part replaced",
+    "changedByUserId": "…", "changedByDisplayName": "Pat Planner",
+    "changedAt": "2026-12-18T16:05:00+05:30"
+  }
+]
+```
+
+`changedByUserId` and `changedByDisplayName` are written by the server from the authenticated principal and cannot be supplied or overridden by the client. `reasonCode` and `reasonLabel` are null on non-terminal rows and on rows written before BUG-305.
+
+### Versioning and concurrency
+
+- `GET /work-orders/{id}` and both `PATCH` responses return `ETag: "<version>"`. The body also has `version`.
+- Send it back as `If-Match: "3"`. `3` and `W/"3"` are also accepted.
+- Missing header: `428`. Non-numeric or negative value: `400`. Stale value: `409` with `code: "VERSION_CONFLICT"`, `currentVersion`, and the current `ETag` header.
+- Every successful mutation increments `version`. List responses carry `version` per item but no `ETag`.
+- Recovery: take `currentVersion` from the 409 (or re-`GET`), re-check the work order is still what the user meant to change, then retry with the new version.
+- The CORS config exposes `ETag` to browsers.
+
+The check order is: 401, 403, 400 (body, path, query), 428 or 400 (`If-Match`), 404, 409 version conflict, then business rules (409) and evidence validation (400).
 
 ### Status state machine
 
@@ -73,13 +146,101 @@ All timestamps are ISO-8601 offsets. JSON request bodies use `Content-Type: appl
 | `CANCELLED` | None in starter |
 
 ASSIGNED can only be reached through PATCH /work-orders/{id}/assignment; a status request for ASSIGNED returns 409. Assignment is rejected (409) for RESOLVED and CANCELLED work orders. Reassignment is allowed while a work order is ASSIGNED, IN_PROGRESS or ON_HOLD. Starting work requires an assigned technician.
+## SLA
 
+| Method | Path | Roles | Purpose |
+|---|---|---|---|
+| `GET` | `/sla-policies` | ADMIN, PLANNER | List the tenant's policies |
+| `GET` | `/sla-policies/preview?siteId=&assetId=&priority=` | ADMIN, PLANNER | Which policy and deadlines would apply. Saves nothing |
+| `POST` | `/sla-policies` | ADMIN | Create a policy (`201`) |
+| `PUT` | `/sla-policies/{id}` | ADMIN | Replace a policy. No `If-Match` is needed. Existing work orders keep their snapshot |
+
+The most specific active policy wins. `siteId`, `category` and `priority` are each optional ("applies to any"). Policy `category` is matched against the asset's category. If nothing matches, create and preview return `409` ("No active SLA policy matches…"). `responseMinutes` and `resolutionMinutes` are 1–129600. With `businessHoursOnly`, minutes count only inside the site's working hours, working days and holidays, in the site's time zone (default Asia/Kolkata, 09:00–18:00, Mon–Fri).
+
+### SLA states
+
+| State | Meaning |
+|---|---|
+| `ON_TRACK` | Running and under 75% of the window used |
+| `AT_RISK` | Running and 75% or more of the window used |
+| `BREACHED` | Running and strictly past the deadline (exactly at the deadline is still on time) |
+| `MET` / `MET_LATE` | Finished before / after the deadline |
+| `NOT_TRACKED` | Cancelled, or a legacy work order without SLA data |
+
+`overallState` is the worst of the response and resolution states. The response clock stops the first time the work order leaves `NEW` (assignment counts). States are computed at read time, so the same work order can change state between two `GET`s with no write in between.
+
+### SLA examples
+
+Preview: `GET /sla-policies/preview?siteId=10000000-0000-0000-0000-000000000001&priority=HIGH`
+
+```json
+{
+  "policyName": "High - default", "policyScope": "PRIORITY",
+  "responseMinutes": 120, "resolutionMinutes": 480, "businessHoursOnly": true,
+  "timeZone": "Asia/Kolkata",
+  "responseDueAt": "2026-12-18T11:30:00+05:30",
+  "resolutionDueAt": "2026-12-18T17:30:00+05:30"
+}
+```
+
+Creation (`201`), raised Friday 2026-12-18 at 09:30 IST. Only the relevant fields are shown:
+
+```json
+{
+  "id": "…", "referenceNumber": "WO-20261218-1F4C9A02", "status": "NEW", "priority": "HIGH",
+  "assignedTechnician": null,
+  "targetResolutionAt": "2026-12-18T17:30:00+05:30",
+  "version": 0,
+  "sla": {
+    "policyName": "High - default", "policyScope": "PRIORITY",
+    "responseMinutes": 120, "resolutionMinutes": 480, "businessHoursOnly": true,
+    "timeZone": "Asia/Kolkata",
+    "responseDueAt": "2026-12-18T11:30:00+05:30", "firstResponseAt": null, "responseState": "ON_TRACK",
+    "resolutionDueAt": "2026-12-18T17:30:00+05:30", "resolvedAt": null, "resolutionState": "ON_TRACK",
+    "overallState": "ON_TRACK"
+  }
+}
+```
+
+Live state: the same work order, assigned at 10:15 (`version` 1, `ETag: "1"`) and read at 15:45. The resolution clock passed its 75% point (15:30), so:
+
+```json
+{
+  "status": "ASSIGNED", "version": 1,
+  "sla": {
+    "firstResponseAt": "2026-12-18T10:15:00+05:30", "responseState": "MET",
+    "resolutionDueAt": "2026-12-18T17:30:00+05:30", "resolutionState": "AT_RISK",
+    "overallState": "AT_RISK"
+  }
+}
+```
+
+Read after 17:30 and unresolved, `resolutionState` and `overallState` become `BREACHED`.
+
+`targetResolutionAt` always equals `sla.resolutionDueAt`. Legacy work orders have null policy fields and `NOT_TRACKED` states.
 ## Dashboard
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/dashboard/summary` | Open, overdue, unassigned, critical, and per-status counts |
+`GET /dashboard/summary` (ADMIN, PLANNER) returns `openWorkOrders`, `overdueWorkOrders`, `unassignedWorkOrders`, `criticalOpenWorkOrders`, `atRiskWorkOrders`, `breachedWorkOrders`, `statusBreakdown` (map of status to count) and `generatedAt`. All counts are for the caller's tenant.
 
+## Roles
+
+Roles gate endpoints (`403`). Tenant gates rows: another tenant's records look exactly like missing ones (`404`). Roles do not narrow which rows you see inside a tenant. Full rationale: [TENANT_ACCESS_MATRIX.md](TENANT_ACCESS_MATRIX.md).
+
+| Endpoint | Admin | Planner | Technician | Customer viewer |
+|---|:-:|:-:|:-:|:-:|
+| `POST /auth/login` | public | public | public | public |
+| `GET /work-orders`, `/{id}`, `/{id}/history` | yes | yes | yes | yes |
+| `POST /work-orders` | yes | yes | no | no |
+| `PATCH /work-orders/{id}/assignment` | yes | yes | no | no |
+| `PATCH /work-orders/{id}/status` | yes | yes | yes | no |
+| `GET /dashboard/summary` | yes | yes | no | no |
+| `GET /reference/sites`, `/assets`, `/technicians`, `/reason-codes` | yes | yes | yes | no |
+| `GET /sla-policies`, `/sla-policies/preview` | yes | yes | no | no |
+| `POST /sla-policies`, `PUT /sla-policies/{id}` | yes | no | no | no |
+
+Role names in the token are `ROLE_ADMIN`, `ROLE_PLANNER`, `ROLE_TECHNICIAN`, `ROLE_CUSTOMER_VIEWER`.
 ## Reference data
 
 | Method | Path | Purpose |
@@ -115,6 +276,48 @@ site that has no non-retired assets.
   "instance": "/api/v1/reference/assets"
 }
 ```
+## Error behaviour
+
+| Status | When | `type` suffix | Notes |
+|---|---|---|---|
+| `400` | Bean Validation failure on a body (blank title, missing priority…) | `validation-error` | `errors`: `{ "title": "must not be blank" }` |
+| `400` | Evidence rules (missing or invalid `reasonCode`, short `note`, `reasonCode` on a non-terminal status) | `validation-error` | `errors` has `reasonCode` and/or `note` |
+| `400` | Malformed JSON, empty body, bad enum or bad UUID in a **body** | `invalid-request` | `detail`: `Malformed JSON or invalid request value.` No field-level `errors` |
+| `400` | Bad UUID or enum in a **path or query** value, unsupported `sortBy`/`direction`, bad `If-Match` | `invalid-request` | Path/query binding errors include `errors: { "<param>": "<hint>" }` |
+| `401` | No token, malformed, expired or bad signature, disabled user, wrong login credentials | `unauthorized` | Same body for all |
+| `403` | Authenticated but the role may not call the endpoint | `forbidden` | |
+| `404` | Missing id, or a record in another tenant, or an inactive or foreign site | `resource-not-found` | Identical wording either way |
+| `409` | Business rule: illegal transition, `ASSIGNED` via the status endpoint, no technician before `IN_PROGRESS`, assigning a terminal order, asset/site mismatch, retired asset, no SLA policy | `business-rule` | Title `Business rule violation` |
+| `409` | Stale `If-Match` or lost update race | `version-conflict` | `code: "VERSION_CONFLICT"`, `currentVersion`, `ETag` header |
+| `428` | `If-Match` header missing on a `PATCH` | `precondition-required` | |
+
+All `type` values are `https://careflow.local/problems/<suffix>`.
+
+```json
+{
+  "type": "https://careflow.local/problems/validation-error",
+  "title": "Request validation failed", "status": 400,
+  "detail": "One or more request fields are invalid.",
+  "errors": { "reasonCode": "A resolution reason code is required.", "note": "A resolution note is required." }
+}
+```
+
+```json
+{
+  "type": "https://careflow.local/problems/version-conflict",
+  "title": "Version conflict", "status": 409,
+  "detail": "This work order was changed by someone else (you had version 0, current is 1). Refresh and try again.",
+  "code": "VERSION_CONFLICT", "currentVersion": 1
+}
+```
+
+```json
+{
+  "type": "https://careflow.local/problems/precondition-required",
+  "title": "Precondition required", "status": 428,
+  "detail": "An If-Match header containing the work order version is required."
+}
+```
 ## Operational endpoints
 
 | Method | Path | Purpose |
@@ -122,4 +325,17 @@ site that has no non-retired assets.
 | `GET` | `/actuator/health` | Application and database health |
 | `GET` | `/actuator/info` | Application information |
 | `GET` | `/actuator/metrics` | Local operational metrics index |
+
+## Client integration notes
+
+1. **Login once**, keep `token` and `roles`, and send `Authorization: Bearer <token>` on every call. On any `401`, send the user back to login (there is no refresh).
+2. **Drive the UI from `roles`**, but treat `403` as authoritative.
+3. **Create form:** call `/reference/sites`, then `/reference/assets?siteId=`, then `/sla-policies/preview` to show the deadline. Don't send a deadline.
+4. **Never send** `changedBy`, an organization id or `targetResolutionAt`. They are ignored.
+5. **Mutations:** `GET` the work order, keep its `ETag`, send it as `If-Match`, and replace your cached copy and ETag from the `PATCH` response.
+6. **On 409 `VERSION_CONFLICT`:** re-fetch (or use `currentVersion`), show the user what changed, and let them retry. Don't loop automatically.
+7. **On other 409s:** show `detail`. These are business rules, not retryable by refreshing.
+8. **Resolve and cancel dialogs:** load codes from `/reference/reason-codes?status=…` and require a note of at least 10 characters. Map `errors.reasonCode` and `errors.note` to those fields.
+9. **Render SLA from `sla.*State`.** Don't compute it client-side. States change with time, so refresh lists periodically.
+10. **404 never reveals why:** missing, foreign and inactive look the same.
 

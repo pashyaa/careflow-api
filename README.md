@@ -53,13 +53,13 @@ Health check: `http://localhost:8080/actuator/health`
 
 ## Useful requests
 
-```powershell
-Invoke-RestMethod http://localhost:8080/api/v1/dashboard/summary
+$login = Invoke-RestMethod -Method Post http://localhost:8080/api/v1/auth/login `
+  -ContentType 'application/json' `
+-Body '{"email":"planner.pat@careflow.local","password":"Planner#2026"}'
+$h = @{ Authorization = "Bearer $($login.token)" }
 
-Invoke-RestMethod "http://localhost:8080/api/v1/work-orders?status=NEW&priority=CRITICAL"
-
-Invoke-RestMethod http://localhost:8080/api/v1/reference/sites
-```
+Invoke-RestMethod http://localhost:8080/api/v1/dashboard/summary -Headers $h
+Invoke-RestMethod "http://localhost:8080/api/v1/work-orders?status=NEW&priority=CRITICAL" -Headers $h
 
 ## Environment variables
 
