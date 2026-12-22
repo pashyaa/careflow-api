@@ -23,6 +23,8 @@ Base URL: `http://localhost:8080/api/v1`
 ```
 
 The token lifetime is `jwt.expiration` (15 minutes by default). There is no refresh endpoint and no `/auth/me`, so keep `roles` from the login response. Wrong credentials, a missing token, an invalid token and an expired token all return `401`.
+The JWT does not carry a roles claim. Take the user's roles from the `roles` array in the login response.
+
 ## Work orders
 
 | Method | Path | Purpose |
@@ -112,11 +114,13 @@ Codes are case-insensitive and stored in canonical upper case. List them with `G
 ```json
 [
   {
-    "id": "…", "fromStatus": "ASSIGNED", "toStatus": "RESOLVED",
+    "id": "fae712e8-d800-4db9-b78d-e5b913199cbc",
+    "fromStatus": "IN_PROGRESS", "toStatus": "RESOLVED",
     "note": "Replaced the high-pressure switch and re-tested under load.",
     "reasonCode": "PART_REPLACED", "reasonLabel": "Part replaced",
-    "changedByUserId": "…", "changedByDisplayName": "Pat Planner",
-    "changedAt": "2026-12-18T16:05:00+05:30"
+    "changedByUserId": "60000000-0000-0000-0000-000000000001",
+    "changedByDisplayName": "Pat Iyer",
+    "changedAt": "2026-12-22T11:44:56.835376Z"
   }
 ]
 ```
@@ -127,12 +131,12 @@ Codes are case-insensitive and stored in canonical upper case. List them with `G
 
 - `GET /work-orders/{id}` and both `PATCH` responses return `ETag: "<version>"`. The body also has `version`.
 - Send it back as `If-Match: "3"`. `3` and `W/"3"` are also accepted.
-- Missing header: `428`. Non-numeric or negative value: `400`. Stale value: `409` with `code: "VERSION_CONFLICT"`, `currentVersion`, and the current `ETag` header.
+- Missing header: `428`. Non-numeric or negative value: `400`. Stale value: On 409 VERSION_CONFLICT: re-fetch the work order (currentVersion may be missing), show the user what changed, and let them retry.
 - Every successful mutation increments `version`. List responses carry `version` per item but no `ETag`.
 - Recovery: take `currentVersion` from the 409 (or re-`GET`), re-check the work order is still what the user meant to change, then retry with the new version.
 - The CORS config exposes `ETag` to browsers.
 
-The check order is: 401, 403, 400 (body, path, query), 428 or 400 (`If-Match`), 404, 409 version conflict, then business rules (409) and evidence validation (400).
+Check order: authentication (`401`) comes first. Then body, path and query binding and validation (`400`) run, and these can fail **before** the role check, so a malformed request from a caller whose role is not allowed may get `400` instead of `403`. Next come the role check (`403`), the `If-Match` header (`428`, or `400` if malformed), the lookup (`404`), the version check (`409` version conflict), business rules (`409`) and evidence validation (`400`).
 
 ### Status state machine
 
@@ -165,7 +169,7 @@ The most specific active policy wins. `siteId`, `category` and `priority` are ea
 | `AT_RISK` | Running and 75% or more of the window used |
 | `BREACHED` | Running and strictly past the deadline (exactly at the deadline is still on time) |
 | `MET` / `MET_LATE` | Finished before / after the deadline |
-| `NOT_TRACKED` | Cancelled, or a legacy work order without SLA data |
+| `NOT_TRACKED` | Cancelled, or the response SLA of a legacy work order (no response deadline was recorded) |
 
 `overallState` is the worst of the response and resolution states. The response clock stops the first time the work order leaves `NEW` (assignment counts). States are computed at read time, so the same work order can change state between two `GET`s with no write in between.
 
@@ -217,7 +221,7 @@ Live state: the same work order, assigned at 10:15 (`version` 1, `ETag: "1"`) an
 
 Read after 17:30 and unresolved, `resolutionState` and `overallState` become `BREACHED`.
 
-`targetResolutionAt` always equals `sla.resolutionDueAt`. Legacy work orders have null policy fields and `NOT_TRACKED` states.
+`targetResolutionAt` always equals `sla.resolutionDueAt`.Legacy work orders (created before SLA policies) have null policy fields and a `responseState` of `NOT_TRACKED`. They keep their resolution deadline, so `resolutionState` is still computed: `ON_TRACK`, `BREACHED`, `MET` or `MET_LATE`, or `NOT_TRACKED` if cancelled. They have no at-risk threshold, so they never show `AT_RISK`. `overallState` follows from those two values.
 ## Dashboard
 
 | Method | Path | Purpose |
@@ -240,7 +244,7 @@ Roles gate endpoints (`403`). Tenant gates rows: another tenant's records look e
 | `GET /sla-policies`, `/sla-policies/preview` | yes | yes | no | no |
 | `POST /sla-policies`, `PUT /sla-policies/{id}` | yes | no | no | no |
 
-Role names in the token are `ROLE_ADMIN`, `ROLE_PLANNER`, `ROLE_TECHNICIAN`, `ROLE_CUSTOMER_VIEWER`.
+Role names, as returned in `roles` by `POST /auth/login`, are `ROLE_ADMIN`, `ROLE_PLANNER`, `ROLE_TECHNICIAN` and `ROLE_CUSTOMER_VIEWER`.
 ## Reference data
 
 | Method | Path | Purpose |
@@ -285,10 +289,10 @@ site that has no non-retired assets.
 | `400` | Malformed JSON, empty body, bad enum or bad UUID in a **body** | `invalid-request` | `detail`: `Malformed JSON or invalid request value.` No field-level `errors` |
 | `400` | Bad UUID or enum in a **path or query** value, unsupported `sortBy`/`direction`, bad `If-Match` | `invalid-request` | Path/query binding errors include `errors: { "<param>": "<hint>" }` |
 | `401` | No token, malformed, expired or bad signature, disabled user, wrong login credentials | `unauthorized` | Same body for all |
-| `403` | Authenticated but the role may not call the endpoint | `forbidden` | |
+| `403` | A request that is also malformed may return 400 first (see check order).
 | `404` | Missing id, or a record in another tenant, or an inactive or foreign site | `resource-not-found` | Identical wording either way |
 | `409` | Business rule: illegal transition, `ASSIGNED` via the status endpoint, no technician before `IN_PROGRESS`, assigning a terminal order, asset/site mismatch, retired asset, no SLA policy | `business-rule` | Title `Business rule violation` |
-| `409` | Stale `If-Match` or lost update race | `version-conflict` | `code: "VERSION_CONFLICT"`, `currentVersion`, `ETag` header |
+| `409` | Stale `If-Match` or lost update race | `version-conflict` | `code: "VERSION_CONFLICT"`. A stale `If-Match` returns `currentVersion` and an `ETag` header. If two requests race and the loser fails at write time, the `409` is the same but `currentVersion` and `ETag` may be absent. Re-`GET` to learn the current version.
 | `428` | `If-Match` header missing on a `PATCH` | `precondition-required` | |
 
 All `type` values are `https://careflow.local/problems/<suffix>`.
