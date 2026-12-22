@@ -289,7 +289,7 @@ site that has no non-retired assets.
 | `400` | Malformed JSON, empty body, bad enum or bad UUID in a **body** | `invalid-request` | `detail`: `Malformed JSON or invalid request value.` No field-level `errors` |
 | `400` | Bad UUID or enum in a **path or query** value, unsupported `sortBy`/`direction`, bad `If-Match` | `invalid-request` | Path/query binding errors include `errors: { "<param>": "<hint>" }` |
 | `401` | No token, malformed, expired or bad signature, disabled user, wrong login credentials | `unauthorized` | Same body for all |
-| `403` | A request that is also malformed may return 400 first (see check order).
+| `403` |Authenticated but the role may not call the endpoint | `forbidden` | |
 | `404` | Missing id, or a record in another tenant, or an inactive or foreign site | `resource-not-found` | Identical wording either way |
 | `409` | Business rule: illegal transition, `ASSIGNED` via the status endpoint, no technician before `IN_PROGRESS`, assigning a terminal order, asset/site mismatch, retired asset, no SLA policy | `business-rule` | Title `Business rule violation` |
 | `409` | Stale `If-Match` or lost update race | `version-conflict` | `code: "VERSION_CONFLICT"`. A stale `If-Match` returns `currentVersion` and an `ETag` header. If two requests race and the loser fails at write time, the `409` is the same but `currentVersion` and `ETag` may be absent. Re-`GET` to learn the current version.
