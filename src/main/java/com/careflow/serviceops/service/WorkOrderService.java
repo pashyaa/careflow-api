@@ -135,6 +135,13 @@ public class WorkOrderService {
                 .filter(Technician::isActive)
                 .orElseThrow(() -> new ResourceNotFoundException("Active technician not found: " + request.technicianId()));
 
+        // Same assignee on an already-assigned order: nothing changes, so no write and no version bump.
+        Technician previous = workOrder.getAssignedTechnician();
+        if (originalStatus != WorkOrderStatus.NEW && previous != null
+                && previous.getId().equals(technician.getId())) {
+            return mapper.toResponse(workOrder);
+        }
+
         // Technician, status and history change together inside this one transaction.
         workOrder.assignTo(technician);
         if (originalStatus == WorkOrderStatus.NEW) {
@@ -142,6 +149,10 @@ public class WorkOrderService {
             historyRepository.save(new WorkOrderStatusHistory(
                     workOrder, originalStatus, WorkOrderStatus.ASSIGNED,
                     "Assigned to " + technician.getFullName(), actor.userId(), actor.displayName()
+            ));
+        } else if (previous != null) {
+            historyRepository.save(WorkOrderStatusHistory.reassignment(
+                    workOrder, previous, technician, actor.userId(), actor.displayName()
             ));
         }
         workOrderRepository.flush();

@@ -53,7 +53,10 @@ public class WorkOrderMapper {
         return new HistoryResponse(
                 history.getId(), history.getFromStatus(), history.getToStatus(), history.getNote(),
                 history.getReasonCode(), history.getReasonLabel(),
-                history.getChangedByUserId(), history.getChangedByDisplayName(), history.getChangedAt()
+                history.getChangedByUserId(), history.getChangedByDisplayName(), history.getChangedAt(),
+                history.getEventType(),
+                history.getPreviousTechnicianId(), history.getPreviousTechnicianName(),
+                history.getNextTechnicianId(), history.getNextTechnicianName()
         );
     }
 

@@ -81,8 +81,111 @@ class WorkOrderAssignmentIntegrationTest extends AbstractPostgresIntegrationTest
         return jdbc.queryForObject("SELECT count(*) FROM work_order_status_history WHERE work_order_id = ?::uuid",
                 Integer.class, id);
     }
+    private JsonNode history(String id) throws Exception {
+        MvcResult r = mvc.perform(get("/api/v1/work-orders/" + id + "/history")
+                .header("Authorization", "Bearer " + token)).andReturn();
+        assertThat(r.getResponse().getStatus()).isEqualTo(200);
+        return body(r);
+    }
 
     // ---- tests ----
+
+    @Test
+    void reassignmentAddsOneEventWithActorTechniciansAndTimestamp() throws Exception {
+        String id = createWorkOrder();
+        assertThat(assign(id, TECH_1, 0).getResponse().getStatus()).isEqualTo(200);
+        int before = historyCount(id);
+
+        assertThat(assign(id, TECH_2, 1).getResponse().getStatus()).isEqualTo(200);
+
+        assertThat(historyCount(id)).isEqualTo(before + 1);
+        assertThat(version(id)).isEqualTo(2);
+        JsonNode entry = history(id).get(before);
+        assertThat(entry.get("eventType").asText()).isEqualTo("REASSIGNMENT");
+        assertThat(entry.get("fromStatus").asText()).isEqualTo("ASSIGNED");
+        assertThat(entry.get("toStatus").asText()).isEqualTo("ASSIGNED");
+        assertThat(entry.get("previousTechnicianId").asText()).isEqualTo(TECH_1);
+        assertThat(entry.get("nextTechnicianId").asText()).isEqualTo(TECH_2);
+        assertThat(entry.get("previousTechnicianName").asText()).isNotBlank();
+        assertThat(entry.get("nextTechnicianName").asText()).isNotBlank();
+        assertThat(entry.get("changedByDisplayName").asText()).isNotBlank();
+        assertThat(entry.get("changedAt").isNull()).isFalse();
+    }
+
+    @Test
+    void sameAssigneeIsANoOp() throws Exception {
+        String id = createWorkOrder();
+        assertThat(assign(id, TECH_1, 0).getResponse().getStatus()).isEqualTo(200);
+        int before = historyCount(id);
+
+        MvcResult again = assign(id, TECH_1, 1);
+
+        assertThat(again.getResponse().getStatus()).isEqualTo(200);
+        assertThat(again.getResponse().getHeader("ETag")).isEqualTo("\"1\"");
+        assertThat(version(id)).isEqualTo(1);
+        assertThat(historyCount(id)).isEqualTo(before);
+    }
+
+    @Test
+    void staleReassignmentWritesNothing() throws Exception {
+        String id = createWorkOrder();
+        assertThat(assign(id, TECH_1, 0).getResponse().getStatus()).isEqualTo(200);
+        int before = historyCount(id);
+
+        assertThat(assign(id, TECH_2, 0).getResponse().getStatus()).isEqualTo(409);
+
+        assertThat(technician(id)).isEqualTo(TECH_1);
+        assertThat(version(id)).isEqualTo(1);
+        assertThat(historyCount(id)).isEqualTo(before);
+    }
+
+    @Test
+    void failedHistoryWriteRollsBackTheReassignment() throws Exception {
+        String id = createWorkOrder();
+        assertThat(assign(id, TECH_1, 0).getResponse().getStatus()).isEqualTo(200);
+        int before = historyCount(id);
+
+        jdbc.execute("""
+                CREATE OR REPLACE FUNCTION fail_reassignment_history() RETURNS trigger AS $$
+                BEGIN
+                    IF NEW.event_type = 'REASSIGNMENT' THEN
+                        RAISE EXCEPTION 'forced history failure';
+                    END IF;
+                    RETURN NEW;
+                END; $$ LANGUAGE plpgsql""");
+        jdbc.execute("""
+                CREATE TRIGGER trg_fail_reassignment_history BEFORE INSERT ON work_order_status_history
+                FOR EACH ROW EXECUTE FUNCTION fail_reassignment_history()""");
+        try {
+            assertThatThrownBy(() -> assign(id, TECH_2, 1));
+        } finally {
+            jdbc.execute("DROP TRIGGER IF EXISTS trg_fail_reassignment_history ON work_order_status_history");
+            jdbc.execute("DROP FUNCTION IF EXISTS fail_reassignment_history()");
+        }
+
+        assertThat(technician(id)).isEqualTo(TECH_1);
+        assertThat(version(id)).isEqualTo(1);
+        assertThat(historyCount(id)).isEqualTo(before);
+    }
+
+    @Test
+    void rowWrittenWithoutTheNewColumnsStaysReadable() throws Exception {
+        String id = createWorkOrder();
+        jdbc.update("""
+                INSERT INTO work_order_status_history
+                    (id, organization_id, work_order_id, from_status, to_status, note,
+                     changed_by_display_name, changed_at)
+                SELECT gen_random_uuid(), organization_id, id, 'NEW', 'ASSIGNED', 'Legacy entry',
+                       'Legacy user', now()
+                FROM work_orders WHERE id = ?::uuid""", id);
+
+        JsonNode entry = history(id).get(1);
+
+        assertThat(entry.get("note").asText()).isEqualTo("Legacy entry");
+        assertThat(entry.get("eventType").asText()).isEqualTo("STATUS_CHANGE");
+        assertThat(entry.get("previousTechnicianId").isNull()).isTrue();
+        assertThat(entry.get("nextTechnicianId").isNull()).isTrue();
+    }
 
     @Test
     void directAssignedStatusRequestIsRejectedAndLeavesOrderUntouched() throws Exception {

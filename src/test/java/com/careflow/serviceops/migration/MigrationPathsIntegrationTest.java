@@ -172,8 +172,8 @@ class MigrationPathsIntegrationTest {
         long usersBefore = count(jdbc, "users");
 
         Flyway upgraded = flyway(db, DEV_PATH);     // the new dev configuration
-        upgraded.validate();                         // throws on any checksum / resolution mismatch
-        upgraded.migrate();
+        upgraded.migrate();                          // validateOnMigrate checks applied V1-V9, then applies V10+
+        upgraded.validate();                         // nothing may be pending or mismatched afterwards
 
         assertThat(appliedLegacyChecksums(jdbc)).isEqualTo(LegacyMigrationChecksums.EXPECTED);
         assertThat(count(jdbc, "users")).isEqualTo(usersBefore).isGreaterThanOrEqualTo(6);

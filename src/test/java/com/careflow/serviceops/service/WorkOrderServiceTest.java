@@ -8,6 +8,7 @@ import com.careflow.serviceops.domain.*;
 import com.careflow.serviceops.exception.ResourceNotFoundException;
 import com.careflow.serviceops.repository.*;
 import com.careflow.serviceops.security.Actor;
+import com.careflow.serviceops.exception.StaleVersionException;
 import com.careflow.serviceops.security.CurrentActorResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -367,20 +368,69 @@ class WorkOrderServiceTest {
         verify(workOrderRepository, never()).flush();
     }
 
+    private Technician activeTechnician(UUID id) {
+        Technician technician = mock(Technician.class);
+        when(technician.isActive()).thenReturn(true);
+        when(technician.getId()).thenReturn(id);
+        when(technicianRepository.findByIdAndOrganizationId(id, organizationId))
+                .thenReturn(Optional.of(technician));
+        return technician;
+    }
+
     @Test
-    void reassigningAnActiveWorkOrderKeepsStatusAndWritesNoNewHistory() {
+    void reassigningAnActiveWorkOrderKeepsStatusAndRecordsOneReassignment() {
+        UUID previousId = UUID.randomUUID();
+        UUID nextId = UUID.randomUUID();
+        Technician previous = mock(Technician.class);
+        when(previous.getId()).thenReturn(previousId);
+        when(previous.getFullName()).thenReturn("Ananya Rao");
+        WorkOrder workOrder = newWorkOrderInProgress();
+        workOrder.assignTo(previous);
+        UUID id = stubActorAndWorkOrder(workOrder);
+        Technician next = activeTechnician(nextId);
+        when(next.getFullName()).thenReturn("Vikram Shah");
+
+        service.assign(id, new AssignTechnicianRequest(nextId), 0L);
+
+        assertThat(workOrder.getStatus()).isEqualTo(WorkOrderStatus.IN_PROGRESS);
+        assertThat(workOrder.getAssignedTechnician()).isSameAs(next);
+        ArgumentCaptor<WorkOrderStatusHistory> captor = ArgumentCaptor.forClass(WorkOrderStatusHistory.class);
+        verify(historyRepository).save(captor.capture());
+        WorkOrderStatusHistory entry = captor.getValue();
+        assertThat(entry.getEventType()).isEqualTo(HistoryEventType.REASSIGNMENT);
+        assertThat(entry.getFromStatus()).isEqualTo(WorkOrderStatus.IN_PROGRESS);
+        assertThat(entry.getToStatus()).isEqualTo(WorkOrderStatus.IN_PROGRESS);
+        assertThat(entry.getPreviousTechnicianId()).isEqualTo(previousId);
+        assertThat(entry.getPreviousTechnicianName()).isEqualTo("Ananya Rao");
+        assertThat(entry.getNextTechnicianId()).isEqualTo(nextId);
+        assertThat(entry.getNextTechnicianName()).isEqualTo("Vikram Shah");
+        assertThat(entry.getChangedByDisplayName()).isEqualTo("Pat Iyer");
+    }
+
+    @Test
+    void assigningTheCurrentTechnicianAgainChangesNothing() {
+        UUID technicianId = UUID.randomUUID();
         WorkOrder workOrder = newWorkOrderInProgress();
         UUID id = stubActorAndWorkOrder(workOrder);
-        UUID technicianId = UUID.randomUUID();
-        Technician replacement = mock(Technician.class);
-        when(replacement.isActive()).thenReturn(true);
-        when(technicianRepository.findByIdAndOrganizationId(technicianId, organizationId))
-                .thenReturn(Optional.of(replacement));
+        Technician current = activeTechnician(technicianId);
+        workOrder.assignTo(current);
 
         service.assign(id, new AssignTechnicianRequest(technicianId), 0L);
 
-        assertThat(workOrder.getStatus()).isEqualTo(WorkOrderStatus.IN_PROGRESS);
-        assertThat(workOrder.getAssignedTechnician()).isSameAs(replacement);
+        verify(historyRepository, never()).save(any());
+        verify(workOrderRepository, never()).flush();
+    }
+
+    @Test
+    void assigningWithAStaleVersionChangesNothing() {
+        WorkOrder workOrder = newWorkOrderInProgress();
+        Technician before = workOrder.getAssignedTechnician();
+        UUID id = stubActorAndWorkOrder(workOrder);
+
+        assertThatThrownBy(() -> service.assign(id, new AssignTechnicianRequest(UUID.randomUUID()), 5L))
+                .isInstanceOf(StaleVersionException.class);
+
+        assertThat(workOrder.getAssignedTechnician()).isSameAs(before);
         verify(historyRepository, never()).save(any());
     }
 
