@@ -32,6 +32,23 @@ public class WorkOrderStatusHistory {
     @Column(name = "to_status", nullable = false, length = 30)
     private WorkOrderStatus toStatus;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "event_type", nullable = false, length = 30)
+    private HistoryEventType eventType = HistoryEventType.STATUS_CHANGE;
+
+    // Set only on REASSIGNMENT. Names are copied at write time, like changedByDisplayName.
+    @Column(name = "previous_technician_id")
+    private UUID previousTechnicianId;
+
+    @Column(name = "previous_technician_name", length = 120)
+    private String previousTechnicianName;
+
+    @Column(name = "next_technician_id")
+    private UUID nextTechnicianId;
+
+    @Column(name = "next_technician_name", length = 120)
+    private String nextTechnicianName;
+
     // BUG-305: set only on RESOLVED / CANCELLED transitions. The label is copied at write
     // time so the audit trail stays readable if a reason code is later renamed.
     @Column(name = "reason_code", length = 40)
@@ -81,6 +98,20 @@ public class WorkOrderStatusHistory {
         this.changedByDisplayName = changedByDisplayName;
     }
 
+    /** A technician change. The status does not change, so fromStatus and toStatus are both the current one. */
+    public static WorkOrderStatusHistory reassignment(WorkOrder workOrder, Technician previous, Technician next,
+                                                      UUID changedByUserId, String changedByDisplayName) {
+        WorkOrderStatusHistory entry = new WorkOrderStatusHistory(
+                workOrder, workOrder.getStatus(), workOrder.getStatus(), null,
+                changedByUserId, changedByDisplayName);
+        entry.eventType = HistoryEventType.REASSIGNMENT;
+        entry.previousTechnicianId = previous.getId();
+        entry.previousTechnicianName = previous.getFullName();
+        entry.nextTechnicianId = next.getId();
+        entry.nextTechnicianName = next.getFullName();
+        return entry;
+    }
+
     public UUID getId() { return id; }
     public UUID getOrganizationId() { return organizationId; }
     public WorkOrderStatus getFromStatus() { return fromStatus; }
@@ -91,4 +122,9 @@ public class WorkOrderStatusHistory {
     public UUID getChangedByUserId() { return changedByUserId; }
     public String getChangedByDisplayName() { return changedByDisplayName; }
     public OffsetDateTime getChangedAt() { return changedAt; }
+    public HistoryEventType getEventType() { return eventType; }
+    public UUID getPreviousTechnicianId() { return previousTechnicianId; }
+    public String getPreviousTechnicianName() { return previousTechnicianName; }
+    public UUID getNextTechnicianId() { return nextTechnicianId; }
+    public String getNextTechnicianName() { return nextTechnicianName; }
 }

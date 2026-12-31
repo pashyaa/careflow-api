@@ -74,7 +74,7 @@ The JWT does not carry a roles claim. Take the user's roles from the `roles` arr
 { "technicianId": "30000000-0000-0000-0000-000000000001" }
 ```
 
-A `NEW` order moves to `ASSIGNED` and gets a history row. Reassigning an order that is already assigned changes the technician and bumps the version, but writes no history row.
+A `NEW` order moves to `ASSIGNED` and gets a history row. Reassigning changes the technician, bumps the version and adds a `REASSIGNMENT` history row. Sending the current technician again is a no-op (`200`, same version, no history row).
 
 ### Status request
 
@@ -124,7 +124,7 @@ Codes are case-insensitive and stored in canonical upper case. List them with `G
   }
 ]
 ```
-
+Each row has `eventType` (`STATUS_CHANGE` or `REASSIGNMENT`). `REASSIGNMENT` rows carry `previousTechnicianId`, `previousTechnicianName`, `nextTechnicianId` and `nextTechnicianName`, and have `fromStatus` equal to `toStatus`. These four fields are null on `STATUS_CHANGE` rows.
 `changedByUserId` and `changedByDisplayName` are written by the server from the authenticated principal and cannot be supplied or overridden by the client. `reasonCode` and `reasonLabel` are null on non-terminal rows and on rows written before BUG-305.
 
 ### Versioning and concurrency
